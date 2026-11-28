@@ -8,7 +8,6 @@ import {
   onSnapshot,
   doc,
   setDoc,
-  addDoc,
   updateDoc,
   deleteDoc,
   orderBy
@@ -43,7 +42,7 @@ interface TaxResidencyProps {
   portfolioId: string;
   investments: Investment[];
   rates: ExchangeRates | null;
-  displayCurrency: 'INR' | 'EUR' | 'USD';
+  displayCurrency: 'INR' | 'EUR' | 'USD' | 'JPY';
   canWrite: boolean;
 }
 
@@ -280,19 +279,24 @@ export const TaxResidency: React.FC<TaxResidencyProps> = ({
 
       if (editingTrip) {
         const tripDocRef = doc(db, `portfolios/${portfolioId}/trips`, editingTrip.id);
-        await updateDoc(tripDocRef, tripData);
-      } else {
-        await addDoc(tripsRef, {
+        await updateDoc(tripDocRef, {
           ...tripData,
+          id: editingTrip.id
+        });
+      } else {
+        const newTripRef = doc(tripsRef);
+        await setDoc(newTripRef, {
+          ...tripData,
+          id: newTripRef.id,
           createdAt: new Date()
         });
       }
 
       setIsModalOpen(false);
       setEditingTrip(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save trip:", err);
-      alert("Failed to save trip. Check your connection.");
+      alert(err?.message ? `Failed to save trip: ${err.message}` : "Failed to save trip. Check your connection.");
     } finally {
       setSaving(false);
     }

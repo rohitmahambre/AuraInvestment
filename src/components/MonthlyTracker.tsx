@@ -18,14 +18,14 @@ import {
   BarChart, Bar, Cell, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, LabelList
 } from 'recharts';
-import type { Investment, ExchangeRates } from '../types';
+import type { Investment, ExchangeRates, InvestmentCurrency } from '../types';
 
 interface MonthlySnapshot {
   id: string;
   portfolioId: string;
   month: string; // YYYY-MM
   value: number;
-  currency: 'INR' | 'EUR' | 'USD';
+  currency: InvestmentCurrency;
   createdAt: any;
   updatedAt: any;
 }
@@ -34,7 +34,7 @@ interface MonthlyTrackerProps {
   portfolioId: string;
   investments: Investment[];
   rates: ExchangeRates | null;
-  displayCurrency: 'INR' | 'EUR' | 'USD';
+  displayCurrency: InvestmentCurrency;
   canWrite: boolean;
 }
 
@@ -483,6 +483,7 @@ export const MonthlyTracker: React.FC<MonthlyTrackerProps> = ({
                   <option value="INR">INR (₹)</option>
                   <option value="EUR">EUR (€)</option>
                   <option value="USD">USD ($)</option>
+                  <option value="JPY">JPY (¥)</option>
                 </select>
               </div>
 

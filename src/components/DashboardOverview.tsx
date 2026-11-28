@@ -16,8 +16,9 @@ import {
 } from 'recharts';
 import { 
   Wallet, ArrowUpRight, ArrowDownRight, Globe, Percent, ShieldCheck,
-  ArrowLeft, Landmark, Eye, BarChart3, Printer, AlertCircle
+  ArrowLeft, Landmark, Eye, BarChart3, Printer, AlertCircle, FileSpreadsheet
 } from 'lucide-react';
+import { exportWealthReportToExcel } from '../utils/excelExport';
 
 interface DashboardOverviewProps {
   investments: Investment[];
@@ -340,11 +341,21 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
 
           <button
+            onClick={() => exportWealthReportToExcel(investments, 'Aura_Wealth_Report')}
+            className="btn btn-secondary py-1.5 px-4 text-xs font-bold flex items-center gap-2 border-teal-500/30 bg-teal-500/10 hover:bg-teal-500/20 text-teal-300 hover:text-white transition-all shadow-sm"
+            title="Download full portfolio data in Excel format (.xls)"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-teal-400" />
+            Export Excel (.xls)
+          </button>
+
+          <button
             onClick={() => window.print()}
             className="btn btn-secondary py-1.5 px-4 text-xs font-bold flex items-center gap-2 border-white/5 hover:border-teal-500/30 text-secondary hover:text-white"
+            title="Print or Save as PDF"
           >
             <Printer className="w-4 h-4 text-teal-400" />
-            Export Wealth Report
+            Export PDF Report
           </button>
         </div>
       </div>

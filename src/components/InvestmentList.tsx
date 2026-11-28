@@ -3,9 +3,12 @@ import type { Investment, InvestmentType, InvestmentRegion, InvestmentCurrency, 
 import { formatCurrency, convertCurrency } from '../utils/exchangeRates';
 import { 
   Plus, Edit2, Trash2, Filter, Calculator, 
-  TrendingUp, Calendar, Landmark, Info, RefreshCw, ChevronDown
+  TrendingUp, Calendar, Landmark, Info, RefreshCw, ChevronDown,
+  LineChart, PieChart, Wallet, ShieldCheck, PiggyBank, ArrowUpRight, ArrowDownRight, Layers,
+  ChevronRight, Building2, ArrowLeft, FileSpreadsheet, LayoutGrid, List
 } from 'lucide-react';
-import { collection, addDoc, doc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { exportWealthReportToExcel } from '../utils/excelExport';
+import { collection, addDoc, doc, updateDoc, deleteDoc, deleteField } from 'firebase/firestore';
 import { db } from '../firebase';
 
 interface MultiSelectFilterProps {
@@ -163,16 +166,23 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
   const [currencyFilters, setCurrencyFilters] = useState<string[]>([]);
   const [institutionFilters, setInstitutionFilters] = useState<string[]>([]);
 
-  // Reset filters when portfolio changes
+  // Drilldown states: selected category & selected institution
+  const [selectedCategory, setSelectedCategory] = useState<InvestmentType | null>(null);
+  const [selectedInstitution, setSelectedInstitution] = useState<string | null>(null);
+
+  // Reset filters and drilldown when portfolio changes
   useEffect(() => {
     setTypeFilters([]);
     setRegionFilters([]);
     setCurrencyFilters([]);
     setInstitutionFilters([]);
+    setSelectedCategory(null);
+    setSelectedInstitution(null);
   }, [portfolioId]);
 
 
-  // Sorting states
+  // View & Sorting states
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const [sortField, setSortField] = useState<'name' | 'type' | 'region' | 'currentValue' | null>(null);
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
 
@@ -414,6 +424,7 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
 
     setSaving(true);
 
+    const isEditing = !!editingInvestment;
     const investmentData: any = {
       name,
       type,
@@ -425,11 +436,35 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
       updatedAt: new Date()
     };
 
-    if (units) investmentData.units = parseFloat(units);
-    if (purchasePrice) investmentData.purchasePrice = parseFloat(purchasePrice);
-    if (notes) investmentData.notes = notes;
-    if (ticker) investmentData.ticker = ticker.trim();
-    if (schemeCode) investmentData.schemeCode = parseInt(schemeCode.trim());
+    if (units) {
+      investmentData.units = parseFloat(units);
+    } else if (isEditing) {
+      investmentData.units = deleteField();
+    }
+
+    if (purchasePrice) {
+      investmentData.purchasePrice = parseFloat(purchasePrice);
+    } else if (isEditing) {
+      investmentData.purchasePrice = deleteField();
+    }
+
+    if (notes) {
+      investmentData.notes = notes;
+    } else if (isEditing) {
+      investmentData.notes = deleteField();
+    }
+
+    if (ticker) {
+      investmentData.ticker = ticker.trim();
+    } else if (isEditing) {
+      investmentData.ticker = deleteField();
+    }
+
+    if (schemeCode) {
+      investmentData.schemeCode = parseInt(schemeCode.trim());
+    } else if (isEditing) {
+      investmentData.schemeCode = deleteField();
+    }
 
     if (type === 'stock' || type === 'mutual_fund') {
       investmentData.isSipActive = isSipActive;
@@ -455,7 +490,11 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
       investmentData.premiumAmount = parseFloat(premiumAmount);
       investmentData.premiumFrequency = premiumFrequency;
       investmentData.premiumDueDate = premiumDueDate;
-      if (policyNumber) investmentData.policyNumber = policyNumber.trim();
+      if (policyNumber) {
+        investmentData.policyNumber = policyNumber.trim();
+      } else if (isEditing) {
+        investmentData.policyNumber = deleteField();
+      }
     } else {
       investmentData.policyType = null;
       investmentData.sumAssured = null;
@@ -466,20 +505,41 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
     }
 
     if (type === 'fd') {
-      if (interestRate) investmentData.interestRate = parseFloat(interestRate);
+      if (interestRate) {
+        investmentData.interestRate = parseFloat(interestRate);
+      } else if (isEditing) {
+        investmentData.interestRate = deleteField();
+      }
       investmentData.interestType = interestType;
       investmentData.compoundingFrequency = compoundingFrequency;
-      if (maturityDate) investmentData.maturityDate = maturityDate;
+      if (maturityDate) {
+        investmentData.maturityDate = maturityDate;
+      } else if (isEditing) {
+        investmentData.maturityDate = deleteField();
+      }
+    } else if (isEditing) {
+      investmentData.interestRate = deleteField();
+      investmentData.interestType = deleteField();
+      investmentData.compoundingFrequency = deleteField();
+      investmentData.maturityDate = deleteField();
     }
 
     if (startDate) {
       investmentData.startDate = startDate;
+    } else if (isEditing) {
+      investmentData.startDate = deleteField();
     }
 
     try {
       if (editingInvestment) {
         // Edit mode
-        const invRef = doc(db, `portfolios/${portfolioId}/investments`, editingInvestment.id);
+        const invId = editingInvestment.id;
+        if (!invId) {
+          throw new Error('Unable to update investment: Document ID is missing.');
+        }
+        investmentData.id = invId;
+        investmentData.portfolioId = portfolioId;
+        const invRef = doc(db, `portfolios/${portfolioId}/investments`, invId);
         await updateDoc(invRef, investmentData);
       } else {
         // Add mode
@@ -525,6 +585,11 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
 
   // Filter logic
   const filteredInvestments = investments.filter((inv) => {
+    // If a category card is drilled into, enforce that category
+    if (selectedCategory && inv.type !== selectedCategory) return false;
+    // If an institution card is drilled into, enforce that institution
+    if (selectedInstitution && inv.institution !== selectedInstitution) return false;
+
     const passType = typeFilters.length === 0 || typeFilters.includes(inv.type);
     const passRegion = regionFilters.length === 0 || regionFilters.includes(inv.region);
     const passCurrency = currencyFilters.length === 0 || currencyFilters.includes(inv.currency);
@@ -575,6 +640,161 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
   const totalProfitPct = totalInvested > 0 ? (totalProfit / totalInvested) * 100 : 0;
   const isTotalProfit = totalProfit >= 0;
 
+  // Category aggregations for summary cards
+  const categories: {
+    type: InvestmentType | 'all';
+    label: string;
+    icon: any;
+    color: string;
+    borderColor: string;
+    bgColor: string;
+    activeBorder: string;
+  }[] = [
+    {
+      type: 'all',
+      label: 'All Assets',
+      icon: Layers,
+      color: 'text-teal-400',
+      borderColor: 'border-teal-500/20',
+      bgColor: 'bg-teal-500/10',
+      activeBorder: 'border-teal-400 ring-2 ring-teal-400/30'
+    },
+    {
+      type: 'fd',
+      label: 'Fixed Deposits',
+      icon: Landmark,
+      color: 'text-amber-400',
+      borderColor: 'border-amber-500/20',
+      bgColor: 'bg-amber-500/10',
+      activeBorder: 'border-amber-400 ring-2 ring-amber-400/30'
+    },
+    {
+      type: 'stock',
+      label: 'Stocks',
+      icon: LineChart,
+      color: 'text-emerald-400',
+      borderColor: 'border-emerald-500/20',
+      bgColor: 'bg-emerald-500/10',
+      activeBorder: 'border-emerald-400 ring-2 ring-emerald-400/30'
+    },
+    {
+      type: 'mutual_fund',
+      label: 'Mutual Funds',
+      icon: PieChart,
+      color: 'text-cyan-400',
+      borderColor: 'border-cyan-500/20',
+      bgColor: 'bg-cyan-500/10',
+      activeBorder: 'border-cyan-400 ring-2 ring-cyan-400/30'
+    },
+    {
+      type: 'savings',
+      label: 'Savings',
+      icon: PiggyBank,
+      color: 'text-blue-400',
+      borderColor: 'border-blue-500/20',
+      bgColor: 'bg-blue-500/10',
+      activeBorder: 'border-blue-400 ring-2 ring-blue-400/30'
+    },
+    {
+      type: 'insurance',
+      label: 'Insurance',
+      icon: ShieldCheck,
+      color: 'text-purple-400',
+      borderColor: 'border-purple-500/20',
+      bgColor: 'bg-purple-500/10',
+      activeBorder: 'border-purple-400 ring-2 ring-purple-400/30'
+    },
+    {
+      type: 'other',
+      label: 'Other',
+      icon: Wallet,
+      color: 'text-rose-400',
+      borderColor: 'border-rose-500/20',
+      bgColor: 'bg-rose-500/10',
+      activeBorder: 'border-rose-400 ring-2 ring-rose-400/30'
+    }
+  ];
+
+  // Category cards stats (always computed from full investments list)
+  const categoryStats = categories.map(cat => {
+    const list = cat.type === 'all'
+      ? investments
+      : investments.filter(inv => inv.type === cat.type);
+    
+    const count = list.length;
+    const invested = list.reduce((s, inv) => s + convertCurrency(inv.amountInvested, inv.currency, displayCurrency, rates), 0);
+    const current = list.reduce((s, inv) => s + convertCurrency(inv.currentValue, inv.currency, displayCurrency, rates), 0);
+    const gain = current - invested;
+    const gainPct = invested > 0 ? (gain / invested) * 100 : 0;
+
+    return {
+      ...cat,
+      count,
+      invested,
+      current,
+      gain,
+      gainPct
+    };
+  });
+
+  // Institution breakdown when a category is selected
+  const categoryInvestments = selectedCategory
+    ? investments.filter(inv => inv.type === selectedCategory)
+    : [];
+
+  const institutionStats = React.useMemo(() => {
+    if (!selectedCategory) return [];
+
+    const instMap = new Map<string, { count: number; invested: number; current: number }>();
+    categoryInvestments.forEach(inv => {
+      const instName = inv.institution || 'Unspecified';
+      const existing = instMap.get(instName) || { count: 0, invested: 0, current: 0 };
+      existing.count += 1;
+      existing.invested += convertCurrency(inv.amountInvested, inv.currency, displayCurrency, rates);
+      existing.current += convertCurrency(inv.currentValue, inv.currency, displayCurrency, rates);
+      instMap.set(instName, existing);
+    });
+
+    return Array.from(instMap.entries()).map(([instName, data]) => {
+      const gain = data.current - data.invested;
+      const gainPct = data.invested > 0 ? (gain / data.invested) * 100 : 0;
+      return {
+        institution: instName,
+        count: data.count,
+        invested: data.invested,
+        current: data.current,
+        gain,
+        gainPct
+      };
+    }).sort((a, b) => b.current - a.current);
+  }, [selectedCategory, categoryInvestments, displayCurrency, rates]);
+
+  const handleCardClick = (catType: InvestmentType | 'all') => {
+    if (catType === 'all') {
+      setSelectedCategory(null);
+      setSelectedInstitution(null);
+    } else {
+      if (selectedCategory === catType) {
+        // Toggle off
+        setSelectedCategory(null);
+        setSelectedInstitution(null);
+      } else {
+        setSelectedCategory(catType);
+        setSelectedInstitution(null); // Reset institution on category change
+      }
+    }
+  };
+
+  const handleInstitutionClick = (inst: string) => {
+    if (selectedInstitution === inst) {
+      setSelectedInstitution(null);
+    } else {
+      setSelectedInstitution(inst);
+    }
+  };
+
+  const selectedCategoryLabel = categories.find(c => c.type === selectedCategory)?.label || '';
+
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Header and Add Button */}
@@ -584,7 +804,16 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
           <p className="text-secondary text-sm">Manage and track your assets across different platforms and regions.</p>
         </div>
         {canWrite && (
-          <div className="flex items-center gap-3 self-start sm:self-auto">
+          <div className="flex items-center gap-3 self-start sm:self-auto flex-wrap">
+            <button
+              onClick={() => exportWealthReportToExcel(investments, 'Investments_Export')}
+              disabled={investments.length === 0}
+              className="btn btn-secondary text-xs flex items-center gap-1.5 border-teal-500/20 text-teal-400 hover:border-teal-500/50 hover:bg-teal-500/5"
+              title="Export all investments into an Excel-compatible report"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export Excel (.xls)
+            </button>
             <button
               onClick={onSyncLivePrices}
               disabled={syncingPrices || investments.length === 0}
@@ -605,6 +834,141 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
         <div className="p-3 rounded-xl bg-teal-950/30 border border-teal-500/20 text-teal-300 text-xs flex items-center gap-2 animate-pulse">
           <RefreshCw className="w-4 h-4 animate-spin text-teal-400" />
           <span>{syncMessage}</span>
+        </div>
+      )}
+
+      {/* Breadcrumb Navigation when drilled down */}
+      {selectedCategory && (
+        <div className="flex items-center gap-2 text-xs font-semibold px-1 text-secondary">
+          <button
+            onClick={() => { setSelectedCategory(null); setSelectedInstitution(null); }}
+            className="hover:text-teal-400 flex items-center gap-1 transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>All Assets</span>
+          </button>
+          <ChevronRight className="w-3.5 h-3.5 opacity-40" />
+          <button
+            onClick={() => setSelectedInstitution(null)}
+            className={`${!selectedInstitution ? 'text-teal-400 font-bold' : 'hover:text-white'} transition-colors`}
+          >
+            {selectedCategoryLabel}
+          </button>
+          {selectedInstitution && (
+            <>
+              <ChevronRight className="w-3.5 h-3.5 opacity-40" />
+              <span className="text-teal-400 font-bold">{selectedInstitution}</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Asset Category Cards (Level 1: Category Cards side-by-side) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3">
+        {categoryStats.map(cat => {
+          const Icon = cat.icon;
+          const isSelected = cat.type === 'all'
+            ? selectedCategory === null
+            : selectedCategory === cat.type;
+
+          return (
+            <div
+              key={cat.type}
+              onClick={() => handleCardClick(cat.type)}
+              className={`glass-panel p-3.5 cursor-pointer transition-all duration-200 hover:scale-[1.02] flex flex-col justify-between border ${
+                isSelected 
+                  ? `${cat.activeBorder} bg-white/[0.06] shadow-lg shadow-teal-500/5` 
+                  : 'border-white/5 hover:border-white/15 bg-white/[0.02]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 mb-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className={`p-1.5 rounded-lg ${cat.bgColor} ${cat.color} shrink-0`}>
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <span className="text-xs font-bold text-white truncate">{cat.label}</span>
+                </div>
+                <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded-full ${cat.bgColor} ${cat.color} shrink-0`}>
+                  {cat.count}
+                </span>
+              </div>
+
+              <div className="space-y-0.5 mt-1">
+                <div className="text-[11px] text-secondary">Current Value</div>
+                <div className="text-sm font-bold font-mono text-white truncate">
+                  {formatCurrency(cat.current, displayCurrency)}
+                </div>
+
+                {cat.count > 0 && cat.type !== 'insurance' && (
+                  <div className={`text-[10px] font-mono flex items-center gap-0.5 ${cat.gain >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                    {cat.gain >= 0 ? <ArrowUpRight className="w-3 h-3 shrink-0" /> : <ArrowDownRight className="w-3 h-3 shrink-0" />}
+                    <span>{cat.gain >= 0 ? '+' : ''}{cat.gainPct.toFixed(1)}%</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Institution Cards (Level 2: Displayed when a Category is selected) */}
+      {selectedCategory && (
+        <div className="space-y-3 p-4 rounded-xl glass-panel border border-white/10 bg-white/[0.01] animate-fade-in">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-teal-400" />
+              <h3 className="text-sm font-bold text-white">
+                {selectedCategoryLabel} by Institution
+              </h3>
+            </div>
+            {selectedInstitution && (
+              <button
+                onClick={() => setSelectedInstitution(null)}
+                className="text-xs text-secondary hover:text-white transition-colors"
+              >
+                Clear Institution Selection
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+            {institutionStats.map(inst => {
+              const isSelected = selectedInstitution === inst.institution;
+              return (
+                <div
+                  key={inst.institution}
+                  onClick={() => handleInstitutionClick(inst.institution)}
+                  className={`p-3.5 rounded-xl cursor-pointer transition-all duration-200 hover:scale-[1.02] border flex flex-col justify-between ${
+                    isSelected
+                      ? 'border-teal-400 ring-2 ring-teal-400/30 bg-teal-500/10 shadow-lg shadow-teal-500/10'
+                      : 'border-white/10 hover:border-white/20 bg-white/[0.03]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-bold text-white truncate" title={inst.institution}>
+                      {inst.institution}
+                    </span>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-white/10 text-white shrink-0">
+                      {inst.count} {inst.count === 1 ? 'item' : 'items'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="text-[11px] text-secondary">Total Value</div>
+                    <div className="text-sm font-bold font-mono text-white">
+                      {formatCurrency(inst.current, displayCurrency)}
+                    </div>
+                    {selectedCategory !== 'insurance' && (
+                      <div className={`text-[10px] font-mono flex items-center gap-0.5 ${inst.gain >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                        {inst.gain >= 0 ? <ArrowUpRight className="w-3 h-3 shrink-0" /> : <ArrowDownRight className="w-3 h-3 shrink-0" />}
+                        <span>{inst.gain >= 0 ? '+' : ''}{inst.gainPct.toFixed(1)}%</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -650,7 +1014,8 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
           options={[
             { value: 'INR', label: 'INR (₹)' },
             { value: 'EUR', label: 'EUR (€)' },
-            { value: 'USD', label: 'USD ($)' }
+            { value: 'USD', label: 'USD ($)' },
+            { value: 'JPY', label: 'JPY (¥)' }
           ]}
           selectedValues={currencyFilters}
           onChange={setCurrencyFilters}
@@ -675,14 +1040,199 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
               setCurrencyFilters([]);
               setInstitutionFilters([]);
             }}
-            className="btn btn-secondary py-1.5 px-3 text-xs text-rose-400 hover:text-white border-rose-500/20 hover:border-rose-500/50 hover:bg-rose-500/5 transition-all duration-150 rounded-lg md:ml-auto"
+            className="btn btn-secondary py-1.5 px-3 text-xs text-rose-400 hover:text-white border-rose-500/20 hover:border-rose-500/50 hover:bg-rose-500/5 transition-all duration-150 rounded-lg"
           >
             Clear Filters
           </button>
         )}
+
+        {/* View Mode Toggle */}
+        <div className="flex items-center gap-1 bg-surface-dark p-1 rounded-xl border border-white/5 md:ml-auto">
+          <button
+            onClick={() => setViewMode('cards')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 ${
+              viewMode === 'cards'
+                ? 'bg-teal-500/20 text-teal-300 border border-teal-500/30'
+                : 'text-secondary hover:text-white'
+            }`}
+            title="Horizontal Card Grid"
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span>Cards</span>
+          </button>
+          <button
+            onClick={() => setViewMode('table')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all duration-150 ${
+              viewMode === 'table'
+                ? 'bg-teal-500/20 text-teal-300 border border-teal-500/30'
+                : 'text-secondary hover:text-white'
+            }`}
+            title="Table View"
+          >
+            <List className="w-3.5 h-3.5" />
+            <span>Table</span>
+          </button>
+        </div>
       </div>
 
-      {/* Data Table */}
+      {/* Horizontal Card Grid View */}
+      {viewMode === 'cards' ? (
+        <div className="space-y-4">
+          {sortedInvestments.length === 0 ? (
+            <div className="glass-panel p-8 text-center text-secondary border-white/5">
+              No investments match selected filters.
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {sortedInvestments.map((inv) => {
+                  const profit = inv.currentValue - inv.amountInvested;
+                  const profitPct = inv.amountInvested > 0 ? (profit / inv.amountInvested) * 100 : 0;
+                  const isProfit = profit >= 0;
+                  const typeLabel =
+                    inv.type === 'mutual_fund'
+                      ? 'Mutual Fund'
+                      : inv.type === 'fd'
+                        ? 'Fixed Deposit'
+                        : inv.type === 'insurance'
+                          ? 'Insurance'
+                          : inv.type;
+
+                  return (
+                    <div
+                      key={inv.id}
+                      className="glass-panel p-4 border border-white/5 hover:border-teal-500/30 bg-white/[0.02] hover:bg-white/[0.04] transition-all duration-200 flex flex-col justify-between gap-3"
+                    >
+                      {/* Top Row: Name & Actions */}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <h3 className="font-semibold text-white text-sm leading-snug truncate" title={inv.name}>
+                            {inv.name}
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-white/5 text-secondary border border-white/10 capitalize">
+                              {typeLabel}
+                            </span>
+                            <span className={`badge ${
+                              inv.region === 'India' ? 'badge-india' :
+                              inv.region === 'Europe' ? 'badge-europe' : 'badge-other'
+                            }`}>
+                              {inv.region}
+                            </span>
+                            {inv.institution && (
+                              <span className="text-[11px] text-secondary truncate max-w-[140px]" title={inv.institution}>
+                                • {inv.institution}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {canWrite && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              onClick={() => handleOpenEdit(inv)}
+                              className="p-1.5 rounded-lg hover:bg-white/10 text-secondary hover:text-white transition-colors duration-150"
+                              title="Edit Investment"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDelete(inv.id)}
+                              className="p-1.5 rounded-lg hover:bg-white/10 text-secondary hover:text-red-400 transition-colors duration-150"
+                              title="Delete Investment"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Optional Metadata Badges */}
+                      {(inv.units || (inv.type === 'fd' && inv.interestRate) || (inv.isSipActive && inv.sipAmount) || (inv.type === 'insurance' && inv.premiumAmount)) && (
+                        <div className="space-y-1 text-xs">
+                          {inv.units && (
+                            <div className="text-muted font-mono">
+                              {inv.units} units @ {formatCurrency(inv.purchasePrice || (inv.amountInvested / inv.units), inv.currency)}
+                            </div>
+                          )}
+                          {inv.type === 'fd' && inv.interestRate && (
+                            <div className="text-teal-400 font-mono flex items-center gap-1 flex-wrap">
+                              <Landmark className="w-3 h-3 shrink-0" />
+                              <span>{inv.interestRate}% ({inv.interestType})</span>
+                              {inv.maturityDate && <span>• Matures: {inv.maturityDate}</span>}
+                            </div>
+                          )}
+                          {inv.isSipActive && inv.sipAmount && (
+                            <div className="text-[11px] text-teal-300 font-mono flex items-center gap-1 bg-teal-500/10 border border-teal-500/20 px-2 py-0.5 rounded w-fit uppercase tracking-wider font-bold">
+                              <span>SIP: {formatCurrency(inv.sipAmount, inv.currency)} / {inv.sipFrequency} (Day {inv.sipDay})</span>
+                            </div>
+                          )}
+                          {inv.type === 'insurance' && inv.premiumAmount && (
+                            <div className="text-[11px] text-indigo-300 font-mono bg-indigo-500/10 border border-indigo-500/20 px-2 py-1 rounded">
+                              <span className="capitalize font-semibold">{inv.policyType || 'insurance'}</span>
+                              <span> • Premium: {formatCurrency(inv.premiumAmount, inv.currency)} ({inv.premiumFrequency})</span>
+                              {inv.premiumDueDate && <span> • Due: {inv.premiumDueDate}</span>}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Bottom Metrics Row */}
+                      <div className="grid grid-cols-3 gap-2 pt-3 border-t border-white/5 text-xs">
+                        <div>
+                          <div className="text-[10px] text-secondary uppercase tracking-wider">Invested</div>
+                          <div className="font-mono font-semibold text-secondary mt-0.5 truncate">
+                            {formatCurrency(inv.amountInvested, inv.currency)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-secondary uppercase tracking-wider">Current</div>
+                          <div className="font-mono font-bold text-white mt-0.5 truncate">
+                            {formatCurrency(inv.currentValue, inv.currency)}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[10px] text-secondary uppercase tracking-wider">Return</div>
+                          <div className={`font-mono font-semibold mt-0.5 truncate ${isProfit ? 'text-green-400' : 'text-red-400'}`}>
+                            {isProfit ? '+' : ''}{formatCurrency(profit, inv.currency)}
+                          </div>
+                          <div className={`text-[10px] font-mono ${isProfit ? 'text-green-400/80' : 'text-red-400/80'}`}>
+                            {isProfit ? '+' : ''}{profitPct.toFixed(2)}%
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Filtered Totals Summary Bar */}
+              <div className="glass-panel p-4 border-t-2 border-white/10 bg-white/[0.03] flex flex-wrap items-center justify-between gap-4 text-sm font-bold">
+                <span className="text-teal-400 font-extrabold uppercase tracking-wide">
+                  Total ({filteredInvestments.length} {filteredInvestments.length === 1 ? 'asset' : 'assets'} in {displayCurrency})
+                </span>
+                <div className="flex flex-wrap items-center gap-6 font-mono">
+                  <div>
+                    <span className="text-xs text-secondary font-sans mr-2">Invested:</span>
+                    <span className="text-secondary">{formatCurrency(totalInvested, displayCurrency)}</span>
+                  </div>
+                  <div>
+                    <span className="text-xs text-secondary font-sans mr-2">Current:</span>
+                    <span className="text-teal-300">{formatCurrency(totalCurrent, displayCurrency)}</span>
+                  </div>
+                  <div>
+                    <span className="text-xs text-secondary font-sans mr-2">Return:</span>
+                    <span className={isTotalProfit ? 'text-green-400' : 'text-red-400'}>
+                      {isTotalProfit ? '+' : ''}{formatCurrency(totalProfit, displayCurrency)} ({isTotalProfit ? '+' : ''}{totalProfitPct.toFixed(2)}%)
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+      /* Data Table */
       <div className="glass-panel overflow-hidden border-white/5">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -862,6 +1412,7 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
           </table>
         </div>
       </div>
+      )}
 
       {/* Add / Edit Modal */}
       {isModalOpen && (
@@ -933,6 +1484,7 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
                     <option value="INR">INR (₹)</option>
                     <option value="EUR">EUR (€)</option>
                     <option value="USD">USD ($)</option>
+                    <option value="JPY">JPY (¥)</option>
                   </select>
                 </div>
 

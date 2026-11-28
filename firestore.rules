@@ -65,7 +65,8 @@ service cloud.firestore {
     function canReadPortfolio(portfolioData) {
       return isAuthenticated() && (
         portfolioData.ownerId == request.auth.uid ||
-        request.auth.token.email in portfolioData.sharedWithEmails
+        request.auth.token.email in portfolioData.sharedWithEmails ||
+        request.auth.token.email.lower() in portfolioData.sharedWithEmails
       );
     }
 
@@ -73,7 +74,8 @@ service cloud.firestore {
     function canWritePortfolio(portfolioData) {
       return isAuthenticated() && (
         portfolioData.ownerId == request.auth.uid ||
-        request.auth.token.email in portfolioData.sharedWithEditors
+        request.auth.token.email in portfolioData.sharedWithEditors ||
+        request.auth.token.email.lower() in portfolioData.sharedWithEditors
       );
     }
 
@@ -99,7 +101,7 @@ service cloud.firestore {
     function isValidInvestment(data) {
       return data.keys().hasOnly([
         'id', 'portfolioId', 'name', 'type', 'region', 'currency', 
-        'amountInvested', 'currentValue', 'units', 'purchasePrice',
+        'amountInvested', 'currentValue', 'units', 'purchasePrice', 'purchaseExchangeRate',
         'interestRate', 'interestType', 'compoundingFrequency',
         'startDate', 'maturityDate', 'institution', 'notes', 
         'ticker', 'schemeCode', 
@@ -112,16 +114,17 @@ service cloud.firestore {
       data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
       data.type in ['stock', 'mutual_fund', 'fd', 'savings', 'other', 'insurance'] &&
       data.region in ['India', 'Europe', 'Other'] &&
-      data.currency in ['INR', 'EUR', 'USD'] &&
+      data.currency in ['INR', 'EUR', 'USD', 'JPY'] &&
       data.amountInvested is number && data.amountInvested >= 0 &&
       data.currentValue is number && data.currentValue >= 0 &&
       (!('units' in data) || (data.units is number && data.units >= 0)) &&
       (!('purchasePrice' in data) || (data.purchasePrice is number && data.purchasePrice >= 0)) &&
+      (!('purchaseExchangeRate' in data) || (data.purchaseExchangeRate is number && data.purchaseExchangeRate >= 0)) &&
       (!('interestRate' in data) || (data.interestRate is number && data.interestRate >= 0)) &&
       (!('interestType' in data) || (data.interestType in ['simple', 'compound'])) &&
       (!('compoundingFrequency' in data) || (data.compoundingFrequency in ['monthly', 'quarterly', 'half-yearly', 'yearly'])) &&
-      (!('startDate' in data) || (data.startDate is string && data.startDate.matches("^\\\\d{4}-\\\\d{2}-\\\\d{2}$"))) &&
-      (!('maturityDate' in data) || (data.maturityDate is string && data.maturityDate.matches("^\\\\d{4}-\\\\d{2}-\\\\d{2}$"))) &&
+      (!('startDate' in data) || (data.startDate is string && data.startDate.matches("^\\d{4}-\\d{2}-\\d{2}$"))) &&
+      (!('maturityDate' in data) || (data.maturityDate is string && data.maturityDate.matches("^\\d{4}-\\d{2}-\\d{2}$"))) &&
       data.institution is string && data.institution.size() > 0 && data.institution.size() <= 100 &&
       (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
       (!('ticker' in data) || (data.ticker is string && data.ticker.size() <= 100)) &&
@@ -138,10 +141,10 @@ service cloud.firestore {
       (!('sumAssured' in data) || (data.sumAssured == null || (data.sumAssured is number && data.sumAssured >= 0))) &&
       (!('premiumAmount' in data) || (data.premiumAmount == null || (data.premiumAmount is number && data.premiumAmount >= 0))) &&
       (!('premiumFrequency' in data) || (data.premiumFrequency == null || data.premiumFrequency in ['monthly', 'quarterly', 'half-yearly', 'yearly'])) &&
-      (!('premiumDueDate' in data) || (data.premiumDueDate == null || (data.premiumDueDate is string && data.premiumDueDate.matches("^\\\\d{4}-\\\\d{2}-\\\\d{2}$")))) &&
+      (!('premiumDueDate' in data) || (data.premiumDueDate == null || (data.premiumDueDate is string && data.premiumDueDate.matches("^\\d{4}-\\d{2}-\\d{2}$")))) &&
       (!('policyNumber' in data) || (data.policyNumber == null || data.policyNumber is string)) &&
 
-      data.createdAt is timestamp &&
+      (!('createdAt' in data) || data.createdAt is timestamp) &&
       data.updatedAt is timestamp;
     }
 
@@ -166,7 +169,7 @@ service cloud.firestore {
              data.portfolioId is string &&
              data.month is string && data.month.matches("^\\d{4}-\\d{2}$") &&
              data.value is number && data.value >= 0 &&
-             data.currency in ['INR', 'EUR', 'USD'] &&
+             data.currency in ['INR', 'EUR', 'USD', 'JPY'] &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -220,12 +223,12 @@ service cloud.firestore {
       data.portfolioId is string &&
       data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
       data.targetAmount is number && data.targetAmount > 0 &&
-      data.targetCurrency in ['INR', 'EUR', 'USD'] &&
+      data.targetCurrency in ['INR', 'EUR', 'USD', 'JPY'] &&
       data.targetYears is number && data.targetYears > 0 && data.targetYears <= 100 &&
       data.monthlyContribution is number && data.monthlyContribution >= 0 &&
       data.riskProfile in ['conservative', 'balanced', 'aggressive'] &&
       data.ownerId is string && data.ownerId.size() > 0 &&
-      data.createdAt is timestamp &&
+      (!('createdAt' in data) || data.createdAt is timestamp) &&
       data.updatedAt is timestamp;
     }
 
@@ -365,7 +368,8 @@ service cloud.firestore {
         // Update: anyone with write access to the portfolio can update
         allow update: if canWritePortfolio(getPortfolio(portfolioId)) &&
                       isValidInvestment(request.resource.data) &&
-                      request.resource.data.portfolioId == resource.data.portfolioId;
+                      request.resource.data.portfolioId == portfolioId &&
+                      (!('portfolioId' in resource.data) || resource.data.portfolioId == portfolioId);
 
         // Delete: anyone with write access to the portfolio can delete
         allow delete: if canWritePortfolio(getPortfolio(portfolioId));

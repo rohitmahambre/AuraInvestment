@@ -6,7 +6,8 @@ import fetch from 'node-fetch'; // Vite project has node-fetch available or we c
 const FALLBACK_RATES = {
   INR: 90.0,
   EUR: 1.0,
-  USD: 1.08
+  USD: 1.08,
+  JPY: 165.0
 };
 
 // Initialize Firebase Admin
@@ -31,46 +32,39 @@ const db = getFirestore();
 // Helper to convert currency (matching frontend logic)
 function convertCurrency(amount, from, to, rates) {
   if (from === to) return amount;
-  
-  // Convert to base currency (EUR) first
-  let amountInEur = amount;
-  if (from === 'INR') {
-    amountInEur = amount / rates.INR;
-  } else if (from === 'USD') {
-    amountInEur = amount / rates.USD;
-  }
 
-  // Convert from base currency (EUR) to target currency
-  if (to === 'INR') {
-    return amountInEur * rates.INR;
-  } else if (to === 'USD') {
-    return amountInEur * rates.USD;
-  }
+  const getRateToEur = (currency) => {
+    if (currency === 'EUR') return 1.0;
+    return rates[currency] ?? FALLBACK_RATES[currency] ?? 1.0;
+  };
 
-  return amountInEur;
+  const amountInEur = amount / getRateToEur(from);
+  return amountInEur * getRateToEur(to);
 }
 
 // Fetch exchange rates
 async function fetchRates() {
   try {
     console.log("Fetching live exchange rates...");
-    const res = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=INR,USD');
+    const res = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=INR,USD,JPY');
     if (res.ok) {
       const data = await res.json();
       return {
         INR: data.rates.INR,
         EUR: 1.0,
-        USD: data.rates.USD
+        USD: data.rates.USD,
+        JPY: data.rates.JPY ?? FALLBACK_RATES.JPY
       };
     }
     
-    const altRes = await fetch('https://api.frankfurter.app/latest?base=EUR&symbols=INR,USD');
+    const altRes = await fetch('https://api.frankfurter.app/latest?base=EUR&symbols=INR,USD,JPY');
     if (altRes.ok) {
       const data = await altRes.json();
       return {
         INR: data.rates.INR,
         EUR: 1.0,
-        USD: data.rates.USD
+        USD: data.rates.USD,
+        JPY: data.rates.JPY ?? FALLBACK_RATES.JPY
       };
     }
     

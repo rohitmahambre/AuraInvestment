@@ -1,9 +1,12 @@
 import React, { useState, useRef } from 'react';
 import type { InvestmentType, InvestmentRegion, InvestmentCurrency } from '../types';
-import { collection, writeBatch, doc, getDoc } from 'firebase/firestore';
+import { collection, writeBatch, doc, getDoc, getDocs } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
-import { FileSpreadsheet, Upload, CheckCircle2, AlertTriangle, HelpCircle, Sparkles, Trash2, RotateCw } from 'lucide-react';
+import { 
+  FileSpreadsheet, Upload, CheckCircle2, AlertTriangle, HelpCircle, 
+  Sparkles, Trash2, RotateCw, RefreshCw, AlertCircle, CheckSquare, Square
+} from 'lucide-react';
 import confetti from 'canvas-confetti';
 
 interface CSVImporterProps {
@@ -20,7 +23,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
 
   const [importMode, setImportMode] = useState<'csv' | 'ai'>('csv');
   
-  // CSV Mode States
+  // File / Text States
   const [csvText, setCsvText] = useState('');
   const [headers, setHeaders] = useState<string[]>([]);
   const [parsedRows, setParsedRows] = useState<ParsedRow[]>([]);
@@ -34,10 +37,30 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
     institution: '',
     notes: '',
     ticker: '',
-    schemeCode: ''
+    schemeCode: '',
+    units: '',
+    purchasePrice: '',
+    interestRate: '',
+    interestType: '',
+    compoundingFrequency: '',
+    startDate: '',
+    maturityDate: '',
+    isSipActive: '',
+    sipAmount: '',
+    sipFrequency: '',
+    sipDay: '',
+    policyType: '',
+    sumAssured: '',
+    premiumAmount: '',
+    premiumFrequency: '',
+    premiumDueDate: '',
+    policyNumber: ''
   });
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Replace Existing Investments Checkbox
+  const [replaceExisting, setReplaceExisting] = useState(true);
 
   // Global fallbacks if column is missing
   const [defaultType, setDefaultType] = useState<InvestmentType>('stock');
@@ -81,13 +104,11 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
       return '';
     }
 
-    // 1. Env Key (owner only)
     if (email === 'admin@example.com') {
       const envKey = (import.meta.env.VITE_GEMINI_API_KEY as string) || '';
       if (envKey) return envKey;
     }
 
-    // 2. Firestore Secrets Secure Collection
     try {
       const docName = email === 'admin@example.com' ? 'gemini' : 'demo_gemini';
       const docRef = doc(db, 'secrets', docName);
@@ -99,71 +120,131 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
       console.warn("Could not read Gemini key from Firestore secure store.");
     }
 
-    // 3. LocalStorage (owner only)
     if (email === 'admin@example.com') {
       return localStorage.getItem('gemini_api_key') || '';
     }
     return '';
   };
 
-  // Standard CSV row splitting logic
-  const parseCSV = (text: string) => {
+  // Parse Excel XML (.xls) or TSV / CSV text
+  const parseSpreadsheetText = (rawContent: string) => {
     setStatus({ type: 'idle', message: '' });
     try {
-      const lines = text.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '');
-      if (lines.length < 2) {
-        throw new Error('CSV must contain at least a header row and one data row.');
-      }
+      let parsedHeaders: string[] = [];
+      let rows: ParsedRow[] = [];
 
-      // Simple parser handling quotes
-      const parseRow = (rowText: string): string[] => {
-        const result: string[] = [];
-        let insideQuote = false;
-        let entry = '';
-        for (let i = 0; i < rowText.length; i++) {
-          const char = rowText[i];
-          if (char === '"' || char === "'") {
-            insideQuote = !insideQuote;
-          } else if (char === ',' && !insideQuote) {
-            result.push(entry.trim());
-            entry = '';
-          } else {
-            entry += char;
+      // Check if file is Excel SpreadsheetML XML format
+      if (rawContent.includes('<Workbook') || rawContent.includes('<?xml')) {
+        const parser = new DOMParser();
+        const xmlDoc = parser.parseFromString(rawContent, 'text/xml');
+        const xmlRows = xmlDoc.getElementsByTagName('Row');
+
+        if (xmlRows.length < 2) {
+          throw new Error('Excel report must contain at least a header row and one data row.');
+        }
+
+        const headerCells = xmlRows[0].getElementsByTagName('Cell');
+        for (let i = 0; i < headerCells.length; i++) {
+          const dataEl = headerCells[i].getElementsByTagName('Data')[0];
+          parsedHeaders.push(dataEl?.textContent?.trim() || `Col_${i + 1}`);
+        }
+
+        for (let r = 1; r < xmlRows.length; r++) {
+          const rowEl = xmlRows[r];
+          const cells = rowEl.getElementsByTagName('Cell');
+          const rowObj: ParsedRow = {};
+          for (let c = 0; c < parsedHeaders.length; c++) {
+            const dataEl = cells[c]?.getElementsByTagName('Data')[0];
+            rowObj[parsedHeaders[c]] = dataEl?.textContent?.trim() || '';
+          }
+          if (Object.values(rowObj).some(val => val !== '')) {
+            rows.push(rowObj);
           }
         }
-        result.push(entry.trim());
-        return result;
-      };
+      } else {
+        // Standard CSV / TSV text parsing
+        const lines = rawContent.split(/\r?\n/).map(line => line.trim()).filter(line => line !== '');
+        if (lines.length < 2) {
+          throw new Error('Spreadsheet must contain at least a header row and one data row.');
+        }
 
-      const parsedHeaders = parseRow(lines[0]);
-      const rows: ParsedRow[] = [];
+        const delimiter = lines[0].includes('\t') ? '\t' : ',';
+        const parseRow = (rowText: string): string[] => {
+          const result: string[] = [];
+          let insideQuote = false;
+          let entry = '';
+          for (let i = 0; i < rowText.length; i++) {
+            const char = rowText[i];
+            if (char === '"' || char === "'") {
+              insideQuote = !insideQuote;
+            } else if (char === delimiter && !insideQuote) {
+              result.push(entry.trim());
+              entry = '';
+            } else {
+              entry += char;
+            }
+          }
+          result.push(entry.trim());
+          return result;
+        };
 
-      for (let i = 1; i < lines.length; i++) {
-        const values = parseRow(lines[i]);
-        const row: ParsedRow = {};
-        parsedHeaders.forEach((header, idx) => {
-          row[header] = values[idx] || '';
-        });
-        rows.push(row);
+        parsedHeaders = parseRow(lines[0]);
+        for (let i = 1; i < lines.length; i++) {
+          const values = parseRow(lines[i]);
+          const row: ParsedRow = {};
+          parsedHeaders.forEach((header, idx) => {
+            row[header] = values[idx] || '';
+          });
+          rows.push(row);
+        }
       }
 
       setHeaders(parsedHeaders);
       setParsedRows(rows);
 
-      // Guess initial mapping based on keywords
+      // Guess initial mapping based on keywords and exact report column names
       const initialMap: Record<string, string> = {};
-      const fields = ['name', 'type', 'region', 'currency', 'amountInvested', 'currentValue', 'institution', 'notes', 'ticker', 'schemeCode'];
+      const fields = [
+        'name', 'type', 'region', 'currency', 'amountInvested', 'currentValue', 
+        'institution', 'notes', 'ticker', 'schemeCode', 'units', 'purchasePrice',
+        'interestRate', 'interestType', 'compoundingFrequency', 'startDate', 'maturityDate',
+        'isSipActive', 'sipAmount', 'sipFrequency', 'sipDay',
+        'policyType', 'sumAssured', 'premiumAmount', 'premiumFrequency', 'premiumDueDate', 'policyNumber'
+      ];
       
       fields.forEach((field) => {
         const foundHeader = parsedHeaders.find((h) => {
-          const lh = h.toLowerCase();
-          const lf = field.toLowerCase();
-          return lh.includes(lf) || lf.includes(lh) || 
-            (field === 'amountInvested' && (lh.includes('invested') || lh.includes('cost') || lh.includes('capital') || lh.includes('amount') || lh.includes('price'))) ||
-            (field === 'currentValue' && (lh.includes('current') || lh.includes('value') || lh.includes('valuation') || lh.includes('market'))) ||
-            (field === 'institution' && (lh.includes('bank') || lh.includes('broker') || lh.includes('provider') || lh.includes('platform') || lh.includes('demat'))) ||
-            (field === 'schemeCode' && (lh.includes('amfi') || lh.includes('scheme') || lh.includes('code') || lh.includes('mutual'))) ||
-            (field === 'ticker' && (lh.includes('symbol') || lh.includes('ticker') || lh.includes('stock')));
+          const lh = h.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const lf = field.toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (lh === lf || lh.includes(lf) || lf.includes(lh)) return true;
+
+          if (field === 'name' && (lh.includes('assetname') || lh.includes('investmentname') || lh.includes('name') || lh.includes('asset'))) return true;
+          if (field === 'type' && (lh.includes('assettype') || lh.includes('type') || lh.includes('category'))) return true;
+          if (field === 'amountInvested' && (lh.includes('amountinvested') || lh.includes('invested') || lh.includes('cost') || lh.includes('capital') || lh.includes('principal'))) return true;
+          if (field === 'currentValue' && (lh.includes('currentvalue') || lh.includes('current') || lh.includes('valuation') || lh.includes('marketvalue'))) return true;
+          if (field === 'institution' && (lh.includes('institution') || lh.includes('bank') || lh.includes('broker') || lh.includes('provider') || lh.includes('platform'))) return true;
+          if (field === 'schemeCode' && (lh.includes('amfischeme') || lh.includes('amficode') || lh.includes('schemecode') || lh.includes('amfi'))) return true;
+          if (field === 'ticker' && (lh.includes('tickersymbol') || lh.includes('ticker') || lh.includes('symbol'))) return true;
+          if (field === 'units' && (lh.includes('units') || lh.includes('shares') || lh.includes('quantity') || lh.includes('qty'))) return true;
+          if (field === 'purchasePrice' && (lh.includes('avgpurchaseprice') || lh.includes('purchaseprice') || lh.includes('buyprice') || lh.includes('avgprice'))) return true;
+          if (field === 'interestRate' && (lh.includes('fdinterestrate') || lh.includes('interestrate') || lh.includes('rate'))) return true;
+          if (field === 'interestType' && (lh.includes('fdinteresttype') || lh.includes('interesttype'))) return true;
+          if (field === 'compoundingFrequency' && (lh.includes('compoundingfrequency') || lh.includes('frequency'))) return true;
+          if (field === 'startDate' && (lh.includes('startdate') || lh.includes('issuedate') || lh.includes('depositdate'))) return true;
+          if (field === 'maturityDate' && (lh.includes('maturitydate') || lh.includes('enddate'))) return true;
+          if (field === 'isSipActive' && (lh.includes('sipactive') || lh.includes('sipenabled'))) return true;
+          if (field === 'sipAmount' && lh.includes('sipamount')) return true;
+          if (field === 'sipFrequency' && lh.includes('sipfrequency')) return true;
+          if (field === 'sipDay' && (lh.includes('sipexecutionday') || lh.includes('sipday'))) return true;
+          if (field === 'policyType' && (lh.includes('insurancepolicytype') || lh.includes('policytype'))) return true;
+          if (field === 'sumAssured' && (lh.includes('insurancesumassured') || lh.includes('sumassured'))) return true;
+          if (field === 'premiumAmount' && (lh.includes('insurancepremiumamount') || lh.includes('premiumamount'))) return true;
+          if (field === 'premiumFrequency' && (lh.includes('insurancepremiumfrequency') || lh.includes('premiumfrequency'))) return true;
+          if (field === 'premiumDueDate' && (lh.includes('insurancepremiumduedate') || lh.includes('premiumduedate'))) return true;
+          if (field === 'policyNumber' && (lh.includes('insurancepolicynumber') || lh.includes('policynumber'))) return true;
+          if (field === 'notes' && (lh.includes('notes') || lh.includes('remarks') || lh.includes('comments'))) return true;
+
+          return false;
         });
         initialMap[field] = foundHeader || '';
       });
@@ -171,7 +252,8 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
       setMapping(initialMap);
       generatePreview(rows, initialMap);
     } catch (err: any) {
-      setStatus({ type: 'error', message: err.message || 'Failed to parse CSV' });
+      console.error(err);
+      setStatus({ type: 'error', message: err.message || 'Failed to parse spreadsheet file.' });
     }
   };
 
@@ -203,15 +285,17 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
   };
 
   const handleFile = (file: File) => {
-    if (file.type !== "text/csv" && !file.name.endsWith(".csv")) {
-      setStatus({ type: 'error', message: 'Only CSV files are supported.' });
+    const validExtensions = ['.csv', '.xls', '.xlsx', '.txt'];
+    const hasValidExt = validExtensions.some(ext => file.name.toLowerCase().endsWith(ext));
+    if (!hasValidExt) {
+      setStatus({ type: 'error', message: 'Supported formats: .xls (Excel Report), .csv, or .txt' });
       return;
     }
     const reader = new FileReader();
     reader.onload = (event) => {
       const text = event.target?.result as string;
       setCsvText(text);
-      parseCSV(text);
+      parseSpreadsheetText(text);
     };
     reader.readAsText(file);
   };
@@ -219,7 +303,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setCsvText(e.target.value);
     if (e.target.value.trim()) {
-      parseCSV(e.target.value);
+      parseSpreadsheetText(e.target.value);
     } else {
       setHeaders([]);
       setParsedRows([]);
@@ -244,6 +328,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
       if (typeRaw.includes('stock') || typeRaw.includes('equity') || typeRaw.includes('share')) type = 'stock';
       else if (typeRaw.includes('fund') || typeRaw.includes('mutual') || typeRaw.includes('mf')) type = 'mutual_fund';
       else if (typeRaw.includes('fd') || typeRaw.includes('deposit') || typeRaw.includes('fixed')) type = 'fd';
+      else if (typeRaw.includes('insurance') || typeRaw.includes('policy')) type = 'insurance';
       else if (typeRaw.includes('save') || typeRaw.includes('account') || typeRaw.includes('bank')) type = 'savings';
       else if (typeRaw.trim()) type = 'other';
 
@@ -260,9 +345,15 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
       if (currRaw.includes('INR') || currRaw.includes('RS') || currRaw.includes('₹')) currency = 'INR';
       else if (currRaw.includes('EUR') || currRaw.includes('€')) currency = 'EUR';
       else if (currRaw.includes('USD') || currRaw.includes('$')) currency = 'USD';
+      else if (currRaw.includes('JPY') || currRaw.includes('¥')) currency = 'JPY';
 
       // Parse amounts
-      const cleanNum = (str: string) => parseFloat(str.replace(/[^0-9.-]/g, '')) || 0;
+      const cleanNum = (str: string) => {
+        if (!str) return 0;
+        const val = parseFloat(str.replace(/[^0-9.-]/g, ''));
+        return isNaN(val) ? 0 : val;
+      };
+
       const amountInvested = currentMap.amountInvested ? cleanNum(row[currentMap.amountInvested]) : 0;
       const currentValue = currentMap.currentValue ? cleanNum(row[currentMap.currentValue]) : amountInvested;
 
@@ -273,7 +364,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
       const schemeCodeRaw = currentMap.schemeCode ? row[currentMap.schemeCode] : '';
       const schemeCode = schemeCodeRaw ? parseInt(schemeCodeRaw) : undefined;
 
-      return {
+      const itemObj: any = {
         name,
         type,
         region,
@@ -281,10 +372,92 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
         amountInvested,
         currentValue,
         institution,
-        notes,
-        ticker,
-        schemeCode
+        notes
       };
+
+      if (ticker) itemObj.ticker = ticker;
+      if (schemeCode) itemObj.schemeCode = schemeCode;
+
+      if (currentMap.units && row[currentMap.units]) {
+        const u = cleanNum(row[currentMap.units]);
+        if (u > 0) itemObj.units = u;
+      }
+      if (currentMap.purchasePrice && row[currentMap.purchasePrice]) {
+        const pp = cleanNum(row[currentMap.purchasePrice]);
+        if (pp > 0) itemObj.purchasePrice = pp;
+      }
+
+      if (currentMap.interestRate && row[currentMap.interestRate]) {
+        const ir = cleanNum(row[currentMap.interestRate]);
+        if (ir > 0) itemObj.interestRate = ir;
+      }
+      if (currentMap.interestType && row[currentMap.interestType]) {
+        const it = row[currentMap.interestType].toLowerCase();
+        itemObj.interestType = it.includes('simple') ? 'simple' : 'compound';
+      }
+      if (currentMap.compoundingFrequency && row[currentMap.compoundingFrequency]) {
+        const cf = row[currentMap.compoundingFrequency].toLowerCase();
+        if (cf.includes('month')) itemObj.compoundingFrequency = 'monthly';
+        else if (cf.includes('half')) itemObj.compoundingFrequency = 'half-yearly';
+        else if (cf.includes('year')) itemObj.compoundingFrequency = 'yearly';
+        else itemObj.compoundingFrequency = 'quarterly';
+      }
+      if (currentMap.startDate && row[currentMap.startDate]) {
+        itemObj.startDate = row[currentMap.startDate].trim();
+      }
+      if (currentMap.maturityDate && row[currentMap.maturityDate]) {
+        itemObj.maturityDate = row[currentMap.maturityDate].trim();
+      }
+
+      // SIP fields
+      if (currentMap.isSipActive && row[currentMap.isSipActive]) {
+        const activeStr = row[currentMap.isSipActive].toLowerCase();
+        itemObj.isSipActive = activeStr === 'true' || activeStr === 'yes' || activeStr === '1';
+      }
+      if (currentMap.sipAmount && row[currentMap.sipAmount]) {
+        itemObj.sipAmount = cleanNum(row[currentMap.sipAmount]);
+      }
+      if (currentMap.sipFrequency && row[currentMap.sipFrequency]) {
+        const sf = row[currentMap.sipFrequency].toLowerCase();
+        if (sf.includes('week')) itemObj.sipFrequency = 'weekly';
+        else if (sf.includes('quarter')) itemObj.sipFrequency = 'quarterly';
+        else itemObj.sipFrequency = 'monthly';
+      }
+      if (currentMap.sipDay && row[currentMap.sipDay]) {
+        const day = parseInt(row[currentMap.sipDay]);
+        if (day >= 1 && day <= 28) itemObj.sipDay = day;
+      }
+
+      // Insurance fields
+      if (currentMap.policyType && row[currentMap.policyType]) {
+        const pt = row[currentMap.policyType].toLowerCase();
+        if (pt.includes('health')) itemObj.policyType = 'health';
+        else if (pt.includes('life')) itemObj.policyType = 'life';
+        else if (pt.includes('motor')) itemObj.policyType = 'motor';
+        else if (pt.includes('other')) itemObj.policyType = 'other';
+        else itemObj.policyType = 'term';
+      }
+      if (currentMap.sumAssured && row[currentMap.sumAssured]) {
+        itemObj.sumAssured = cleanNum(row[currentMap.sumAssured]);
+      }
+      if (currentMap.premiumAmount && row[currentMap.premiumAmount]) {
+        itemObj.premiumAmount = cleanNum(row[currentMap.premiumAmount]);
+      }
+      if (currentMap.premiumFrequency && row[currentMap.premiumFrequency]) {
+        const pf = row[currentMap.premiumFrequency].toLowerCase();
+        if (pf.includes('month')) itemObj.premiumFrequency = 'monthly';
+        else if (pf.includes('quarter')) itemObj.premiumFrequency = 'quarterly';
+        else if (pf.includes('half')) itemObj.premiumFrequency = 'half-yearly';
+        else itemObj.premiumFrequency = 'yearly';
+      }
+      if (currentMap.premiumDueDate && row[currentMap.premiumDueDate]) {
+        itemObj.premiumDueDate = row[currentMap.premiumDueDate].trim();
+      }
+      if (currentMap.policyNumber && row[currentMap.policyNumber]) {
+        itemObj.policyNumber = row[currentMap.policyNumber].trim();
+      }
+
+      return itemObj;
     });
 
     setPreviewData(previewList);
@@ -302,7 +475,6 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
     const updated = [...items];
     let changed = false;
 
-    // Resolve in small batches to prevent rate limits
     for (let i = 0; i < updated.length; i++) {
       const item = updated[i];
       if (item.type === 'mutual_fund' && !item.schemeCode) {
@@ -319,7 +491,6 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
               }
             }
           }
-          // Brief sleep to be polite to the public API
           await new Promise(resolve => setTimeout(resolve, 100));
         } catch (err) {
           console.warn("Could not automatically resolve AMFI code for", item.name, err);
@@ -350,7 +521,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
         Format your response ONLY as a raw JSON array containing objects matching this schema:
         {
           "name": string (name of the asset, e.g. "Parag Parikh Flexi Cap Fund", "HDFC Bank Shares"),
-          "type": "stock" | "mutual_fund" | "fd" | "savings" | "other",
+          "type": "stock" | "mutual_fund" | "fd" | "savings" | "insurance" | "other",
           "region": "India" | "Europe" | "Other" (India is standard if currency is INR or RS. Europe if EUR. Guess region if not specified),
           "currency": "INR" | "EUR" | "USD",
           "amountInvested": number (total cost or amount originally spent),
@@ -358,6 +529,8 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
           "units": number (optional, number of units/shares purchased),
           "purchasePrice": number (optional, cost per unit),
           "interestRate": number (optional, interest rate percentage e.g. 7.15 for FDs),
+          "interestType": "simple" | "compound" (optional),
+          "compoundingFrequency": "monthly" | "quarterly" | "half-yearly" | "yearly" (optional),
           "startDate": string (optional, YYYY-MM-DD),
           "maturityDate": string (optional, YYYY-MM-DD),
           "institution": string (bank or broker name, e.g. "Zerodha", "SBI", "Trade Republic", default to "Unknown" if not mentioned),
@@ -386,8 +559,6 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
 
       const result = await response.json();
       const textResponse = result.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      
-      // Clean potential JSON markdown blocks if Gemini ignored instructions
       const cleanJsonText = textResponse.replace(/```json|```/gi, '').trim();
       const parsedData = JSON.parse(cleanJsonText);
 
@@ -395,7 +566,6 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
         setPreviewData(parsedData);
         setStatus({ type: 'success', message: `Extracted ${parsedData.length} records from prompt! Review them below.` });
         
-        // Trigger AMFI lookup for any AI-imported funds lacking codes
         const hasMissingCodes = parsedData.some(item => item.type === 'mutual_fund' && !item.schemeCode);
         if (hasMissingCodes) {
           resolveMissingSchemeCodes(parsedData);
@@ -422,36 +592,60 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
     setPreviewData(previewData.filter((_, idx) => idx !== index));
   };
 
-  // Commit batch of investments to Firestore
+  // Commit batch of investments to Firestore with replace support
   const handleBulkUpload = async () => {
     if (previewData.length === 0) return;
-    setStatus({ type: 'uploading', message: 'Saving investments to your cloud portfolio...' });
+    setStatus({ 
+      type: 'uploading', 
+      message: replaceExisting 
+        ? 'Replacing existing portfolio data and updating investments...' 
+        : 'Saving investments to your cloud portfolio...' 
+    });
 
     try {
-      const batch = writeBatch(db);
-      
-      previewData.forEach((item) => {
-        const colRef = collection(db, `portfolios/${portfolioId}/investments`);
-        const docRef = doc(colRef);
+      const colRef = collection(db, `portfolios/${portfolioId}/investments`);
+
+      // If user chose to replace, fetch all existing investments and delete them in batches
+      if (replaceExisting) {
+        const existingSnap = await getDocs(colRef);
+        const existingDocs = existingSnap.docs;
         
-        // Clean undefined elements to satisfy Firestore
-        const cleanItem: any = {};
-        Object.entries(item).forEach(([key, val]) => {
-          if (val !== undefined && val !== null) {
-            cleanItem[key] = val;
-          }
+        // Delete existing in batches of 400
+        for (let i = 0; i < existingDocs.length; i += 400) {
+          const deleteBatch = writeBatch(db);
+          const chunk = existingDocs.slice(i, i + 400);
+          chunk.forEach((d) => {
+            deleteBatch.delete(d.ref);
+          });
+          await deleteBatch.commit();
+        }
+      }
+
+      // Insert new investments in batches of 400
+      for (let i = 0; i < previewData.length; i += 400) {
+        const insertBatch = writeBatch(db);
+        const chunk = previewData.slice(i, i + 400);
+
+        chunk.forEach((item) => {
+          const docRef = doc(colRef);
+          const cleanItem: any = {};
+          Object.entries(item).forEach(([key, val]) => {
+            if (val !== undefined && val !== null && val !== '') {
+              cleanItem[key] = val;
+            }
+          });
+
+          insertBatch.set(docRef, {
+            ...cleanItem,
+            id: docRef.id,
+            portfolioId,
+            createdAt: new Date(),
+            updatedAt: new Date()
+          });
         });
 
-        batch.set(docRef, {
-          ...cleanItem,
-          id: docRef.id,
-          portfolioId,
-          createdAt: new Date(),
-          updatedAt: new Date()
-        });
-      });
-
-      await batch.commit();
+        await insertBatch.commit();
+      }
       
       confetti({
         particleCount: 100,
@@ -460,7 +654,12 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
         colors: ['#10B981', '#00F2FE', '#8A57FE']
       });
 
-      setStatus({ type: 'success', message: `Successfully imported ${previewData.length} investments!` });
+      setStatus({ 
+        type: 'success', 
+        message: replaceExisting
+          ? `Successfully replaced portfolio with ${previewData.length} updated investments!`
+          : `Successfully imported ${previewData.length} investments!` 
+      });
       setCsvText('');
       setAiPrompt('');
       setParsedRows([]);
@@ -468,15 +667,17 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
       onImportSuccess();
     } catch (err: any) {
       console.error(err);
-      setStatus({ type: 'error', message: err.message || 'Failed to complete bulk upload.' });
+      setStatus({ type: 'error', message: err.message || 'Failed to complete upload and update investments.' });
     }
   };
 
   return (
     <div className="space-y-6 animate-fade-in">
       <div>
-        <h2 className="text-3xl font-extrabold tracking-tight">Bulk Ingestion Hub</h2>
-        <p className="text-secondary text-sm">Ingest new assets into your portfolio using file uploads or AI-powered parsing.</p>
+        <h2 className="text-3xl font-extrabold tracking-tight">Bulk Ingestion &amp; Report Sync</h2>
+        <p className="text-secondary text-sm">
+          Import or replace all investments from your exported Excel (.xls) wealth reports, CSV spreadsheets, or natural language prompts.
+        </p>
       </div>
 
       {/* Tabs */}
@@ -488,7 +689,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
           }`}
         >
           <FileSpreadsheet className="w-3.5 h-3.5" />
-          CSV File Upload
+          Excel / CSV File Upload
         </button>
         <button
           onClick={() => { setImportMode('ai'); setStatus({ type: 'idle', message: '' }); }}
@@ -502,7 +703,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* CSV Mode Inputs */}
+        {/* CSV/Excel Mode Inputs */}
         {importMode === 'csv' && (
           <>
             <div className="lg:col-span-2 space-y-4">
@@ -523,15 +724,15 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
                   type="file" 
                   ref={fileInputRef} 
                   onChange={handleFileInput} 
-                  accept=".csv" 
+                  accept=".csv,.xls,.xlsx,.txt" 
                   className="hidden" 
                 />
                 <div className="w-12 h-12 rounded-xl bg-teal-500/10 flex items-center justify-center text-teal-400">
                   <Upload className="w-6 h-6 animate-bounce" />
                 </div>
                 <div className="text-center space-y-1">
-                  <p className="text-sm font-semibold">Drag & drop your CSV file here</p>
-                  <p className="text-xs text-secondary">or click to browse your local filesystem</p>
+                  <p className="text-sm font-semibold">Drag &amp; drop your Excel Report (.xls) or CSV file here</p>
+                  <p className="text-xs text-secondary">Supports Wealth Report (.xls), CSV, TSV or plain tabular exports</p>
                 </div>
               </div>
 
@@ -540,46 +741,46 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
                 <div className="flex items-center justify-between font-semibold">
                   <span className="flex items-center gap-2 text-sm">
                     <FileSpreadsheet className="w-4.5 h-4.5 text-teal-400" />
-                    Or Paste CSV Data Directly
+                    Or Paste Spreadsheet / CSV Data Directly
                   </span>
                   {csvText && (
                     <button 
                       onClick={() => { setCsvText(''); setHeaders([]); setParsedRows([]); setPreviewData([]); }}
                       className="text-[10px] text-red-400 hover:text-red-300 font-bold uppercase tracking-wider"
                     >
-                      Clear Data
+                      Clear Content
                     </button>
                   )}
                 </div>
-                
+
                 <textarea
-                  rows={6}
-                  className="font-mono text-xs bg-black/50 p-4 border border-white/5 rounded-xl resize-none w-full"
+                  rows={4}
+                  className="w-full font-mono text-xs p-3 bg-black/45 border border-white/5 rounded-xl text-secondary focus:text-white"
                   placeholder="Asset Name,Asset Type,Region,Currency,Amount Invested,Current Value,Institution,Notes&#10;HDFC Shares,Stock,India,INR,15000,18500,Zerodha,Purchase July 2024&#10;Allianz Bond,Mutual Fund,Europe,EUR,500,530,Trade Republic,Monthly plan"
                   value={csvText}
                   onChange={handleTextChange}
                 />
-
-                <div className="text-[11px] text-muted leading-relaxed flex gap-2 items-start bg-white/[0.01] p-3 rounded-lg border border-white/5">
-                  <HelpCircle className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
-                  <div>
-                    Ensure the first line contains header keys. Missing parameters can be filled using defaults or mapped to existing columns on the right.
-                  </div>
-                </div>
               </div>
             </div>
 
-            {/* Column Mapper panel */}
+            {/* Column Mapping & Configuration Panel */}
             <div className="space-y-4">
               <div className="glass-panel p-6 border-white/5 space-y-4">
-                <h3 className="text-lg font-bold flex items-center gap-2">
-                  <Upload className="w-4 h-4 text-indigo-400" />
-                  Column Mapper
-                </h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold flex items-center gap-2">
+                    <HelpCircle className="w-4 h-4 text-teal-400" />
+                    Column Configuration
+                  </h3>
+                  {headers.length > 0 && (
+                    <span className="text-[10px] text-teal-400 font-mono bg-teal-500/10 px-2 py-0.5 rounded-full border border-teal-500/20">
+                      {headers.length} Columns detected
+                    </span>
+                  )}
+                </div>
 
                 {headers.length === 0 ? (
                   <div className="text-xs text-secondary py-12 text-center border border-dashed border-white/5 rounded-xl">
-                    Import a CSV file or paste raw text to configure mappings.
+                    Import an Excel report (.xls), CSV file or paste raw text to configure mappings.
                   </div>
                 ) : (
                   <div className="space-y-4">
@@ -595,6 +796,10 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
                         { key: 'institution', label: 'Institution (Optional)' },
                         { key: 'ticker', label: 'Ticker Symbol (For Stocks)' },
                         { key: 'schemeCode', label: 'AMFI Scheme Code (For Mutual Funds)' },
+                        { key: 'interestRate', label: 'Interest Rate % (For FDs)' },
+                        { key: 'startDate', label: 'Start Date (For FDs / Policies)' },
+                        { key: 'maturityDate', label: 'Maturity Date (For FDs)' },
+                        { key: 'policyType', label: 'Policy Type (For Insurance)' },
                         { key: 'notes', label: 'Notes (Optional)' }
                       ].map((field) => (
                         <div key={field.key} className="flex flex-col">
@@ -630,6 +835,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
                             <option value="stock">Stock</option>
                             <option value="mutual_fund">Mutual Fund</option>
                             <option value="fd">Fixed Deposit</option>
+                            <option value="insurance">Insurance</option>
                             <option value="savings">Savings Account</option>
                             <option value="other">Other Savings</option>
                           </select>
@@ -656,6 +862,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
                             <option value="INR">INR (₹)</option>
                             <option value="EUR">EUR (€)</option>
                             <option value="USD">USD ($)</option>
+                            <option value="JPY">JPY (¥)</option>
                           </select>
                         </div>
                         <div>
@@ -690,42 +897,32 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
                 {examplePrompts.map((p, idx) => (
                   <button
                     key={idx}
+                    type="button"
                     onClick={() => setAiPrompt(p.text)}
-                    className="px-3 py-1 bg-white/[0.02] border border-white/5 rounded-full text-[10px] text-secondary hover:text-white hover:bg-white/5 transition-colors font-semibold"
+                    className="text-[11px] py-1 px-2.5 rounded-lg border border-white/5 bg-white/[0.02] hover:bg-white/5 text-secondary hover:text-white transition-all text-left"
                   >
-                    {p.label}
+                    💡 {p.label}
                   </button>
                 ))}
               </div>
 
               <textarea
-                rows={5}
-                className="font-sans text-sm bg-black/50 p-4 border border-white/5 rounded-xl resize-none w-full"
-                placeholder="Example: I opened a Fixed Deposit of 1,00,000 INR at SBI at 7.2% for 1 year starting from 2026-05-15. Also bought 10 units of Parag Parikh Flexi Cap Fund on Groww."
+                rows={4}
                 value={aiPrompt}
                 onChange={(e) => setAiPrompt(e.target.value)}
+                placeholder="e.g. Ingest my transaction: Bought 20 shares of Apple (AAPL) on Trade Republic for $3,600."
+                className="w-full text-xs p-3 bg-black/45 border border-white/5 rounded-xl text-white placeholder:text-secondary focus:border-teal-500/50"
               />
 
-              <div className="flex justify-between items-center pt-2">
-                <div className="text-[10px] text-secondary max-w-[70%]">
-                  💡 You can paste emails from Groww, transaction SMS alerts, ledger logs, or just tell Aura what you bought.
-                </div>
+              <div className="flex justify-end">
                 <button
+                  type="button"
                   onClick={handleAIParsing}
                   disabled={isAiParsing || !aiPrompt.trim()}
-                  className="btn btn-primary flex items-center gap-2 text-xs py-2 px-5"
+                  className="btn btn-primary text-xs py-2 px-5 flex items-center gap-2 shadow-lg shadow-teal-500/10"
                 >
-                  {isAiParsing ? (
-                    <>
-                      <RotateCw className="w-3.5 h-3.5 animate-spin" />
-                      Parsing...
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-3.5 h-3.5" />
-                      Analyze with Aura
-                    </>
-                  )}
+                  <Sparkles className={`w-3.5 h-3.5 ${isAiParsing ? 'animate-spin' : ''}`} />
+                  {isAiParsing ? 'Extracting Assets...' : 'Process with Aura AI'}
                 </button>
               </div>
             </div>
@@ -733,28 +930,28 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
         )}
       </div>
 
-      {/* Progress / Status Block */}
-      {status.type !== 'idle' && (
-        <div className={`p-4 rounded-xl flex items-center gap-3 border ${
-          status.type === 'success' ? 'bg-green-950/20 border-green-500/20 text-green-400' :
-          status.type === 'error' ? 'bg-red-950/20 border-red-500/20 text-red-400' :
-          'bg-indigo-950/20 border-indigo-500/20 text-indigo-400'
+      {/* Global Status Alert Banner */}
+      {status.message && (
+        <div className={`p-4 rounded-xl border flex items-center gap-3 text-xs animate-fade-in ${
+          status.type === 'error' ? 'bg-red-950/20 border-red-500/30 text-red-400' :
+          status.type === 'success' ? 'bg-teal-950/20 border-teal-500/30 text-teal-300' :
+          'bg-teal-950/20 border-teal-500/30 text-teal-300'
         }`}>
-          {status.type === 'success' && <CheckCircle2 className="w-5 h-5 shrink-0" />}
-          {status.type === 'error' && <AlertTriangle className="w-5 h-5 shrink-0" />}
-          {status.type === 'uploading' && <span className="w-5 h-5 border-2 border-current border-t-transparent rounded-full animate-spin shrink-0"></span>}
-          <span className="text-sm font-medium">{status.message}</span>
+          {status.type === 'error' && <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />}
+          {status.type === 'success' && <CheckCircle2 className="w-4 h-4 shrink-0 text-teal-400" />}
+          {status.type === 'uploading' && <RotateCw className="w-4 h-4 shrink-0 animate-spin text-teal-400" />}
+          <span>{status.message}</span>
         </div>
       )}
 
       {/* Inline Editable Preview Grid */}
       {previewData.length > 0 && (
         <div className="glass-panel p-6 border-white/5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/5 pb-4">
             <div className="space-y-1">
               <h3 className="text-lg font-bold flex items-center gap-2">
                 <span className="w-2.5 h-2.5 rounded-full bg-teal-400"></span>
-                Verify Assets ({previewData.length} records)
+                Verify Assets ({previewData.length} records ready)
               </h3>
               {isResolvingMetadata && (
                 <div className="text-[10px] text-teal-400 flex items-center gap-1.5 animate-pulse">
@@ -763,14 +960,49 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
                 </div>
               )}
             </div>
-            <button
-              onClick={handleBulkUpload}
-              className="btn btn-primary text-xs py-2 px-6"
-              disabled={status.type === 'uploading'}
-            >
-              Confirm Import
-            </button>
+
+            <div className="flex items-center gap-4 flex-wrap">
+              {/* Replace Existing Investments Checkbox */}
+              <label 
+                onClick={() => setReplaceExisting(!replaceExisting)}
+                className="flex items-center gap-2 text-xs font-semibold cursor-pointer select-none px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.02] hover:bg-white/5 text-white transition-all"
+              >
+                {replaceExisting ? (
+                  <CheckSquare className="w-4 h-4 text-teal-400" />
+                ) : (
+                  <Square className="w-4 h-4 text-secondary" />
+                )}
+                <span>Replace all current investments</span>
+              </label>
+
+              <button
+                onClick={handleBulkUpload}
+                className="btn btn-primary text-xs py-2 px-6 flex items-center gap-2"
+                disabled={status.type === 'uploading'}
+              >
+                {status.type === 'uploading' ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Updating Portfolio...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{replaceExisting ? 'Replace & Update All' : 'Append Investments'}</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
+
+          {replaceExisting && (
+            <div className="p-3 rounded-lg bg-yellow-950/20 border border-yellow-500/20 text-yellow-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-yellow-400 shrink-0" />
+              <span>
+                <strong>Replace mode active:</strong> Confirming import will replace your portfolio&apos;s current investment records with these {previewData.length} records.
+              </span>
+            </div>
+          )}
 
           <div className="overflow-x-auto border border-white/5 rounded-xl">
             <table className="w-full text-left border-collapse text-xs">
@@ -809,6 +1041,7 @@ export const CSVImporter: React.FC<CSVImporterProps> = ({ portfolioId, onImportS
                         <option value="stock">Stock</option>
                         <option value="mutual_fund">Mutual Fund</option>
                         <option value="fd">Fixed Deposit</option>
+                        <option value="insurance">Insurance</option>
                         <option value="savings">Savings</option>
                         <option value="other">Other</option>
                       </select>

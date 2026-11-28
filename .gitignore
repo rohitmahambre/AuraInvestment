@@ -41,4 +41,6 @@ scratch/*
 accounts.json
 ALlInvest.pdf
 READ.md
+*.xls
+*.csv
 

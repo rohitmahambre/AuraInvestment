@@ -15,7 +15,7 @@ export interface Portfolio {
 
 export type InvestmentType = 'stock' | 'mutual_fund' | 'fd' | 'savings' | 'other' | 'insurance';
 export type InvestmentRegion = 'India' | 'Europe' | 'Other';
-export type InvestmentCurrency = 'INR' | 'EUR' | 'USD';
+export type InvestmentCurrency = 'INR' | 'EUR' | 'USD' | 'JPY';
 
 export interface Investment {
   id: string;
@@ -59,6 +59,7 @@ export interface ExchangeRates {
   INR: number;
   EUR: number;
   USD: number;
+  JPY: number;
   date: string;
 }
 

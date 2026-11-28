@@ -11,6 +11,7 @@ import { GoalPlanner } from './components/GoalPlanner';
 import { TaxResidency } from './components/TaxResidency';
 import { RebalancerSandbox } from './components/RebalancerSandbox';
 import { MonthlyTracker } from './components/MonthlyTracker';
+import { FDReinvestAnalyzer } from './components/FDReinvestAnalyzer';
 import type { Portfolio, Investment, ExchangeRates, InvestmentCurrency } from './types';
 import { fetchExchangeRates } from './utils/exchangeRates';
 import { 
@@ -28,12 +29,12 @@ import {
   TrendingUp, LayoutDashboard, LineChart, 
   FileSpreadsheet, Users, LogOut, ChevronRight,
   User, RefreshCw, AlertCircle, Plus, Folder,
-  Layers, Target, Calendar, Scale
+  Layers, Target, Calendar, Scale, Landmark
 } from 'lucide-react';
 
 function DashboardShell() {
   const { user, logout } = useAuth();
-  const [activeTab, setActiveTab] = useState<'overview' | 'investments' | 'monthly_tracker' | 'import' | 'sharing' | 'overlap' | 'goals' | 'tax' | 'rebalance'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'investments' | 'fd_reinvest' | 'monthly_tracker' | 'import' | 'sharing' | 'overlap' | 'goals' | 'tax' | 'rebalance'>('overview');
   
   // Portfolios
   const [portfolios, setPortfolios] = useState<Portfolio[]>([]);
@@ -148,7 +149,8 @@ function DashboardShell() {
     const unsubscribe = onSnapshot(colRef, (snapshot) => {
       const list: Investment[] = [];
       snapshot.forEach((doc) => {
-        list.push(doc.data() as Investment);
+        const data = doc.data() as Investment;
+        list.push({ ...data, id: data.id || doc.id });
       });
       setInvestments(list);
       setInvestmentsLoading(false);
@@ -593,6 +595,24 @@ function DashboardShell() {
 
             <button
               onClick={() => {
+                console.log("Tab clicked: fd_reinvest");
+                setActiveTab('fd_reinvest');
+              }}
+              className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm font-semibold transition-all duration-200 ${
+                activeTab === 'fd_reinvest'
+                  ? 'bg-teal-500/10 text-teal-400 border-l-2 border-teal-500'
+                  : 'text-secondary hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Landmark className="w-4 h-4" />
+                FD Reinvest
+              </span>
+              <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+            </button>
+
+            <button
+              onClick={() => {
                 console.log("Tab clicked: import");
                 setActiveTab('import');
               }}
@@ -693,6 +713,24 @@ function DashboardShell() {
                 <h3 className="text-xl font-bold mb-2">No Active Portfolio</h3>
                 <p className="text-secondary max-w-sm">
                   Please select or create a portfolio from the sidebar workspace selector to view investments.
+                </p>
+              </div>
+            )
+          )}
+
+          {activeTab === 'fd_reinvest' && (
+            activePortfolio ? (
+              <FDReinvestAnalyzer
+                investments={investments}
+                rates={rates}
+                displayCurrency={displayCurrency}
+              />
+            ) : (
+              <div className="glass-panel p-12 text-center flex flex-col items-center justify-center">
+                <AlertCircle className="w-16 h-16 text-yellow-500/60 mb-4" />
+                <h3 className="text-xl font-bold mb-2">No Active Portfolio</h3>
+                <p className="text-secondary max-w-sm">
+                  Please select or create a portfolio from the sidebar workspace selector to analyze FDs.
                 </p>
               </div>
             )

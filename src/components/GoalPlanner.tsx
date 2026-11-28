@@ -649,6 +649,7 @@ Format your response in beautiful, premium Markdown with clear visual alerts and
                       <option value="INR">INR (₹)</option>
                       <option value="EUR">EUR (€)</option>
                       <option value="USD">USD ($)</option>
+                      <option value="JPY">JPY (¥)</option>
                     </select>
                   </div>
                 </div>
