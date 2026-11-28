@@ -47,22 +47,32 @@ async function syncPortfolio(pId, pName) {
     const inv = doc.data();
     const units = inv.units;
 
-    if (inv.type === 'stock' && inv.ticker && units) {
+    if (inv.type === 'stock' && inv.ticker && inv.ticker.trim().toUpperCase() !== 'NOT' && units) {
       try {
         const tickerClean = inv.ticker.trim();
         const res = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${tickerClean}`);
         if (!res.ok) throw new Error(`Yahoo Finance request failed with status ${res.status}`);
         const data = await res.json();
-        const price = data?.chart?.result?.[0]?.meta?.regularMarketPrice;
+        const meta = data?.chart?.result?.[0]?.meta;
+        const price = meta?.regularMarketPrice;
+        const quoteCurrency = meta?.currency;
 
-        if (typeof price === 'number' && price > 0) {
+        if (quoteCurrency && inv.currency && quoteCurrency.toUpperCase() !== inv.currency.toUpperCase()) {
+          skipCount++;
+          console.log(`[SKIP] Stock ${inv.name} (${tickerClean}): Currency mismatch (${quoteCurrency} vs ${inv.currency})`);
+        } else if (typeof price === 'number' && price > 0) {
           const newCurrentVal = units * price;
-          await doc.ref.update({
-            currentValue: parseFloat(newCurrentVal.toFixed(2)),
-            updatedAt: new Date()
-          });
-          successCount++;
-          console.log(`[SUCCESS] Stock ${inv.name} (${tickerClean}): Price ${price} -> Value ${newCurrentVal.toFixed(2)}`);
+          if (inv.currentValue > 0 && (newCurrentVal > inv.currentValue * 5 || newCurrentVal < inv.currentValue * 0.2)) {
+            skipCount++;
+            console.warn(`[WARN] Skipped Stock ${inv.name} (${tickerClean}): Outlier value ${newCurrentVal.toFixed(2)} vs existing ${inv.currentValue}`);
+          } else {
+            await doc.ref.update({
+              currentValue: parseFloat(newCurrentVal.toFixed(2)),
+              updatedAt: new Date()
+            });
+            successCount++;
+            console.log(`[SUCCESS] Stock ${inv.name} (${tickerClean}): Price ${price} -> Value ${newCurrentVal.toFixed(2)}`);
+          }
         } else {
           failCount++;
           console.log(`[FAIL] Stock ${inv.name}: Invalid price returned: ${price}`);
@@ -81,12 +91,17 @@ async function syncPortfolio(pId, pName) {
           const nav = parseFloat(data.data[0].nav);
           if (!isNaN(nav) && nav > 0) {
             const newCurrentVal = units * nav;
-            await doc.ref.update({
-              currentValue: parseFloat(newCurrentVal.toFixed(2)),
-              updatedAt: new Date()
-            });
-            successCount++;
-            console.log(`[SUCCESS] Mutual Fund ${inv.name}: NAV ${nav} -> Value ${newCurrentVal.toFixed(2)}`);
+            if (inv.currentValue > 0 && (newCurrentVal > inv.currentValue * 5 || newCurrentVal < inv.currentValue * 0.2)) {
+              skipCount++;
+              console.warn(`[WARN] Skipped Mutual Fund ${inv.name}: Outlier value ${newCurrentVal.toFixed(2)} vs existing ${inv.currentValue}`);
+            } else {
+              await doc.ref.update({
+                currentValue: parseFloat(newCurrentVal.toFixed(2)),
+                updatedAt: new Date()
+              });
+              successCount++;
+              console.log(`[SUCCESS] Mutual Fund ${inv.name}: NAV ${nav} -> Value ${newCurrentVal.toFixed(2)}`);
+            }
           } else {
             failCount++;
             console.log(`[FAIL] Mutual Fund ${inv.name}: Invalid NAV returned: ${nav}`);

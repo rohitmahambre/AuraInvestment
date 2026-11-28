@@ -224,22 +224,32 @@ function DashboardShell() {
 
     try {
       for (const inv of investments) {
-        if (inv.type === 'stock' && inv.ticker && inv.units) {
+        if (inv.type === 'stock' && inv.ticker && inv.ticker.trim().toUpperCase() !== 'NOT' && inv.units) {
           try {
             setSyncMessage(`Syncing stock: ${inv.name}...`);
             const tickerClean = inv.ticker.trim();
             const res = await fetch(`https://corsproxy.io/?https://query1.finance.yahoo.com/v8/finance/chart/${tickerClean}`);
             if (!res.ok) throw new Error("Yahoo Finance request failed");
             const data = await res.json();
-            const price = data?.chart?.result?.[0]?.meta?.regularMarketPrice;
-            if (typeof price === 'number' && price > 0) {
+            const meta = data?.chart?.result?.[0]?.meta;
+            const price = meta?.regularMarketPrice;
+            const quoteCurrency = meta?.currency;
+            if (quoteCurrency && inv.currency && quoteCurrency.toUpperCase() !== inv.currency.toUpperCase()) {
+              console.warn(`Skipped stock ${inv.name} (${tickerClean}): currency mismatch ${quoteCurrency} vs ${inv.currency}`);
+              failCount++;
+            } else if (typeof price === 'number' && price > 0) {
               const newCurrentVal = inv.units * price;
-              const invRef = doc(db, `portfolios/${activePortfolio.id}/investments`, inv.id);
-              await updateDoc(invRef, {
-                currentValue: parseFloat(newCurrentVal.toFixed(2)),
-                updatedAt: new Date()
-              });
-              successCount++;
+              if (inv.currentValue > 0 && (newCurrentVal > inv.currentValue * 5 || newCurrentVal < inv.currentValue * 0.2)) {
+                console.warn(`Skipped stock ${inv.name} (${tickerClean}): outlier value ${newCurrentVal} vs ${inv.currentValue}`);
+                failCount++;
+              } else {
+                const invRef = doc(db, `portfolios/${activePortfolio.id}/investments`, inv.id);
+                await updateDoc(invRef, {
+                  currentValue: parseFloat(newCurrentVal.toFixed(2)),
+                  updatedAt: new Date()
+                });
+                successCount++;
+              }
             } else {
               failCount++;
             }
@@ -257,12 +267,17 @@ function DashboardShell() {
               const nav = parseFloat(data.data[0].nav);
               if (!isNaN(nav) && nav > 0) {
                 const newCurrentVal = inv.units * nav;
-                const invRef = doc(db, `portfolios/${activePortfolio.id}/investments`, inv.id);
-                await updateDoc(invRef, {
-                  currentValue: parseFloat(newCurrentVal.toFixed(2)),
-                  updatedAt: new Date()
-                });
-                successCount++;
+                if (inv.currentValue > 0 && (newCurrentVal > inv.currentValue * 5 || newCurrentVal < inv.currentValue * 0.2)) {
+                  console.warn(`Skipped MF ${inv.name}: outlier value ${newCurrentVal} vs ${inv.currentValue}`);
+                  failCount++;
+                } else {
+                  const invRef = doc(db, `portfolios/${activePortfolio.id}/investments`, inv.id);
+                  await updateDoc(invRef, {
+                    currentValue: parseFloat(newCurrentVal.toFixed(2)),
+                    updatedAt: new Date()
+                  });
+                  successCount++;
+                }
               } else {
                 failCount++;
               }
