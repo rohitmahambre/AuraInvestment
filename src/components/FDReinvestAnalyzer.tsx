@@ -575,6 +575,17 @@ export const FDReinvestAnalyzer: React.FC<FDReinvestAnalyzerProps> = ({
                               NRE
                             </span>
                           )}
+                          {!item.isMatured && item.daysRemaining > 0 && item.daysRemaining <= 90 && (
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded font-mono ${
+                                item.daysRemaining <= 30
+                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                  : 'bg-yellow-500/15 text-yellow-300 border border-yellow-500/30'
+                              }`}
+                            >
+                              Matures in {item.daysRemaining}d
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-secondary mt-1 flex flex-wrap items-center gap-2">
                           <span className="inline-flex items-center gap-1">

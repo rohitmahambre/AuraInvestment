@@ -19,6 +19,7 @@ import {
   ArrowLeft, Landmark, Eye, BarChart3, Printer, AlertCircle, FileSpreadsheet
 } from 'lucide-react';
 import { exportWealthReportToExcel } from '../utils/excelExport';
+import { getFdMaturityInfo } from '../utils/fdMaturity';
 
 interface DashboardOverviewProps {
   investments: Investment[];
@@ -137,6 +138,28 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const upcomingPayments = [...sipsList, ...premiumsList]
     .filter(item => item.daysLeft >= -5 && item.daysLeft <= 30)
     .sort((a, b) => a.daysLeft - b.daysLeft);
+
+  // FDs that have matured (with remaining balance) or mature within the next 90 days
+  const upcomingFdMaturities = investments
+    .filter(inv => inv.type === 'fd' && inv.maturityDate && inv.currentValue > 0)
+    .map(inv => {
+      const maturityInfo = getFdMaturityInfo(inv.maturityDate);
+      if (!maturityInfo || maturityInfo.daysLeft > 90) return null;
+      const parts = inv.maturityDate!.split('-');
+      const maturityDateObj = new Date(
+        parseInt(parts[0], 10),
+        parseInt(parts[1], 10) - 1,
+        parseInt(parts[2], 10)
+      );
+      return {
+        inv,
+        maturityInfo,
+        maturityDateObj,
+        valueInDisplayCurrency: convertCurrency(inv.currentValue, inv.currency, displayCurrency, rates)
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => a.maturityInfo.daysLeft - b.maturityInfo.daysLeft);
 
   // Insurance Coverage Aggregates
   const insurancePolicies = investments.filter(inv => inv.type === 'insurance');
@@ -511,6 +534,91 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                           {item.currency !== displayCurrency && (
                             <span className="text-[10px] text-secondary block font-mono">
                               ≈ {formatCurrency(item.amountInDisplayCurrency, displayCurrency)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Upcoming & Matured FD Alerts */}
+          {upcomingFdMaturities.length > 0 && (
+            <div className="glass-panel p-6 border-l-4 border-l-amber-400 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <span className="text-[10px] font-bold text-amber-400 uppercase tracking-widest flex items-center gap-1.5">
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                    </span>
+                    Fixed Deposit Maturity Radar
+                  </span>
+                  <h3 className="text-xl font-bold text-white flex items-center gap-2">
+                    FDs Matured or Maturing Within 90 Days ({upcomingFdMaturities.length})
+                  </h3>
+                  <p className="text-xs text-secondary leading-relaxed">
+                    Review matured or soon-to-mature deposits to decide on renewal, reinvestment, or withdrawal.
+                  </p>
+                </div>
+                <div className="p-3 bg-amber-950/15 rounded-xl border border-amber-500/20 text-xs text-amber-200 max-w-sm flex items-start gap-2 self-start sm:self-auto">
+                  <Landmark className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Tip:</strong> Check the <strong>FD Reinvest</strong> tab to compare renewal vs. switching rates before maturity.
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-2">
+                {upcomingFdMaturities.map(({ inv, maturityInfo, maturityDateObj, valueInDisplayCurrency }) => {
+                  const formattedDate = maturityDateObj.toLocaleDateString(undefined, {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric'
+                  });
+
+                  return (
+                    <div
+                      key={inv.id}
+                      className={`relative p-4 rounded-xl border transition-all duration-200 flex flex-col justify-between ${
+                        maturityInfo.cardHighlightClass || 'bg-white/[0.01] border-white/5 hover:bg-white/[0.03]'
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex justify-between items-start gap-2">
+                          <span className="text-[10px] font-bold font-mono uppercase bg-white/5 px-2 py-0.5 rounded border border-white/10 text-teal-300">
+                            {inv.interestRate ? `${inv.interestRate}% FD` : 'Fixed Deposit'}
+                          </span>
+                          <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded font-mono ${maturityInfo.badgeClass}`}>
+                            {maturityInfo.label}
+                          </span>
+                        </div>
+
+                        <div>
+                          <h4 className="text-sm font-bold text-white truncate" title={inv.name}>
+                            {inv.name}
+                          </h4>
+                          <p className="text-xs text-secondary">{inv.institution}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-end justify-between mt-4 pt-3 border-t border-white/5">
+                        <div>
+                          <span className="text-[9px] text-secondary uppercase font-bold block">
+                            Maturity Date
+                          </span>
+                          <span className="text-xs font-semibold text-white">{formattedDate}</span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-sm font-extrabold text-amber-300 font-mono">
+                            {formatCurrency(inv.currentValue, inv.currency)}
+                          </span>
+                          {inv.currency !== displayCurrency && (
+                            <span className="text-[10px] text-secondary block font-mono">
+                              ≈ {formatCurrency(valueInDisplayCurrency, displayCurrency)}
                             </span>
                           )}
                         </div>

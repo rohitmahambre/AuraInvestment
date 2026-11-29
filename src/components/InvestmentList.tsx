@@ -8,6 +8,7 @@ import {
   ChevronRight, Building2, ArrowLeft, FileSpreadsheet, LayoutGrid, List
 } from 'lucide-react';
 import { exportWealthReportToExcel } from '../utils/excelExport';
+import { getFdMaturityInfo } from '../utils/fdMaturity';
 import { collection, addDoc, doc, updateDoc, deleteDoc, deleteField } from 'firebase/firestore';
 import { db } from '../firebase';
 
@@ -1089,6 +1090,11 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
                   const profit = inv.currentValue - inv.amountInvested;
                   const profitPct = inv.amountInvested > 0 ? (profit / inv.amountInvested) * 100 : 0;
                   const isProfit = profit >= 0;
+                  const fdMaturity =
+                    inv.type === 'fd' && inv.maturityDate && inv.currentValue > 0
+                      ? getFdMaturityInfo(inv.maturityDate)
+                      : null;
+                  const isFdHighlighted = fdMaturity && fdMaturity.level !== 'normal';
                   const typeLabel =
                     inv.type === 'mutual_fund'
                       ? 'Mutual Fund'
@@ -1101,7 +1107,11 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
                   return (
                     <div
                       key={inv.id}
-                      className="glass-panel p-4 border border-white/5 hover:border-teal-500/30 bg-white/[0.02] hover:bg-white/[0.04] transition-all duration-200 flex flex-col justify-between gap-3"
+                      className={`glass-panel p-4 border transition-all duration-200 flex flex-col justify-between gap-3 ${
+                        isFdHighlighted
+                          ? fdMaturity.cardHighlightClass
+                          : 'border-white/5 hover:border-teal-500/30 bg-white/[0.02] hover:bg-white/[0.04]'
+                      }`}
                     >
                       {/* Top Row: Name & Actions */}
                       <div className="flex items-start justify-between gap-2">
@@ -1148,18 +1158,23 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
                       </div>
 
                       {/* Optional Metadata Badges */}
-                      {(inv.units || (inv.type === 'fd' && inv.interestRate) || (inv.isSipActive && inv.sipAmount) || (inv.type === 'insurance' && inv.premiumAmount)) && (
+                      {(inv.units || (inv.type === 'fd' && (inv.interestRate || inv.maturityDate)) || (inv.isSipActive && inv.sipAmount) || (inv.type === 'insurance' && inv.premiumAmount)) && (
                         <div className="space-y-1 text-xs">
                           {inv.units && (
                             <div className="text-muted font-mono">
                               {inv.units} units @ {formatCurrency(inv.purchasePrice || (inv.amountInvested / inv.units), inv.currency)}
                             </div>
                           )}
-                          {inv.type === 'fd' && inv.interestRate && (
-                            <div className="text-teal-400 font-mono flex items-center gap-1 flex-wrap">
+                          {inv.type === 'fd' && (inv.interestRate || inv.maturityDate) && (
+                            <div className="text-teal-400 font-mono flex items-center gap-1.5 flex-wrap">
                               <Landmark className="w-3 h-3 shrink-0" />
-                              <span>{inv.interestRate}% ({inv.interestType})</span>
+                              {inv.interestRate ? <span>{inv.interestRate}% ({inv.interestType})</span> : <span>Fixed Deposit</span>}
                               {inv.maturityDate && <span>• Matures: {inv.maturityDate}</span>}
+                              {isFdHighlighted && (
+                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${fdMaturity.badgeClass}`}>
+                                  {fdMaturity.label}
+                                </span>
+                              )}
                             </div>
                           )}
                           {inv.isSipActive && inv.sipAmount && (
@@ -1292,9 +1307,19 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
                   const profit = inv.currentValue - inv.amountInvested;
                   const profitPct = inv.amountInvested > 0 ? (profit / inv.amountInvested) * 100 : 0;
                   const isProfit = profit >= 0;
+                  const fdMaturity =
+                    inv.type === 'fd' && inv.maturityDate && inv.currentValue > 0
+                      ? getFdMaturityInfo(inv.maturityDate)
+                      : null;
+                  const isFdHighlighted = fdMaturity && fdMaturity.level !== 'normal';
 
                   return (
-                    <tr key={inv.id} className="hover:bg-white/[0.02] transition-colors duration-150">
+                    <tr
+                      key={inv.id}
+                      className={`transition-colors duration-150 ${
+                        isFdHighlighted ? fdMaturity.rowHighlightClass : 'hover:bg-white/[0.02]'
+                      }`}
+                    >
                       <td className="p-4 pl-6 font-semibold text-white">
                         <div>{inv.name}</div>
                         {inv.units && (
@@ -1302,11 +1327,16 @@ export const InvestmentList: React.FC<InvestmentListProps> = ({
                             {inv.units} units @ {formatCurrency(inv.purchasePrice || (inv.amountInvested / inv.units), inv.currency)}
                           </div>
                         )}
-                        {inv.type === 'fd' && inv.interestRate && (
-                          <div className="text-xs text-teal-400 font-mono mt-0.5 flex items-center gap-1">
+                        {inv.type === 'fd' && (inv.interestRate || inv.maturityDate) && (
+                          <div className="text-xs text-teal-400 font-mono mt-0.5 flex items-center gap-1.5 flex-wrap">
                             <Landmark className="w-3 h-3" />
-                            <span>{inv.interestRate}% ({inv.interestType})</span>
+                            {inv.interestRate ? <span>{inv.interestRate}% ({inv.interestType})</span> : <span>Fixed Deposit</span>}
                             {inv.maturityDate && <span>• Matures: {inv.maturityDate}</span>}
+                            {isFdHighlighted && (
+                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${fdMaturity.badgeClass}`}>
+                                {fdMaturity.label}
+                              </span>
+                            )}
                           </div>
                         )}
                         {inv.isSipActive && inv.sipAmount && (
